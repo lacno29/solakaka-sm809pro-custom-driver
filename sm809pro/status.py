@@ -105,7 +105,9 @@ def find_status_interface(vid=P.VID, pid=None):
     """
     if hid is None:
         return None
-    pids = [pid] if pid else [P.PID_WIRELESS, P.PID_WIRED, getattr(P, "PID_BLUETOOTH", 0x026D)]
+    pids = [pid] if pid else (
+        sorted(P.PIDS_WIRELESS) + sorted(P.PIDS_WIRED) + sorted(P.PIDS_BLUETOOTH)
+    )
     for p in pids:
         devs = hid.enumerate(vid, p)
         zero_a = [d for d in devs if d.get("usage_page") == 0x000A]
@@ -113,7 +115,7 @@ def find_status_interface(vid=P.VID, pid=None):
             def coln(d):
                 s = d.get("path", b"")
                 s = s.decode(errors="replace") if isinstance(s, bytes) else str(s)
-                m = re.search(r"Col(\d+)", s)
+                m = re.search(r"Col(\d+)", s, re.I)
                 return int(m.group(1)) if m else 99
             zero_a.sort(key=coln)
             return zero_a[0]  # Col04/Col05 (lower 0x0A collection)
@@ -165,11 +167,11 @@ class StatusListener(threading.Thread):
 
     @property
     def is_bluetooth(self) -> bool:
-        return (
-            self.connection == "bluetooth"
-            or self.pid == getattr(P, "PID_BLUETOOTH", 0x026D)
-            or (self.pid not in (P.PID_WIRELESS, P.PID_WIRED) and self.pid is not None)
-        )
+        if self.connection is not None:
+            return self.connection == "bluetooth"
+        if self.pid is None:
+            return False
+        return self.pid in P.PIDS_BLUETOOTH
 
     def open(self) -> bool:
         tgt = find_status_interface(self.vid, self.pid)
@@ -207,21 +209,25 @@ class StatusListener(threading.Thread):
                     pass
 
     @staticmethod
-    def _decode_charging(r):
-        """Charging detection from a status frame.
-
-        Hardware finding (status_probe): byte[5] is the charging flag
-        (1 = charging, 0 = not). Battery (byte[4]) is a clean 0..100 percent and
-        does NOT encode charging. Tentative from a small sample but it's the only
-        byte that tracked the charger; icon-only, so safe.
-        """
+    def _battery_status(r) -> int:
+        """Return the 3-state battery status enum from report 4 byte[5]."""
         if len(r) > P.PUSH_OFF_CHARGING:
-            return r[P.PUSH_OFF_CHARGING] != 0
-        return False
+            return r[P.PUSH_OFF_CHARGING]
+        return P.BATTERY_STATUS_DISCHARGING
+
+    @staticmethod
+    def _decode_charging(r):
+        """True when byte[5] indicates charging (1) or full (2)."""
+        return StatusListener._battery_status(r) in (
+            P.BATTERY_STATUS_CHARGING,
+            P.BATTERY_STATUS_FULL,
+        )
 
     @staticmethod
     def _battery_percent(r):
-        """Battery percent (0..100). byte[4] is already a clean percent."""
+        """Battery percent (0..100). Reports 100 when status is FULL (2)."""
+        if StatusListener._battery_status(r) == P.BATTERY_STATUS_FULL:
+            return 100
         batt = r[P.PUSH_OFF_BATTERY] if len(r) > P.PUSH_OFF_BATTERY else 0
         return min(max(batt, 0), 100)
 
@@ -264,7 +270,10 @@ class StatusListener(threading.Thread):
                                 self.on_change(level, rate_hz, bytes(r))
                             except Exception:
                                 pass
-                    # battery % (plain 0..100) + charging state (byte[5])
+                    # Update charging state BEFORE battery % so listeners never
+                    # see byte[4]=0 while charging flag is still stale False.
+                    self._emit_charging(self._decode_charging(r))
+                    # battery % (0..100, or 100 when status is FULL)
                     batt = self._battery_percent(r)
                     if batt != self.last_battery:
                         self.last_battery = batt
@@ -273,7 +282,6 @@ class StatusListener(threading.Thread):
                                 self.on_battery(batt)
                             except Exception:
                                 pass
-                    self._emit_charging(self._decode_charging(r))
                     # Run-APP button: byte[7] carries (slot+1) of the pressed
                     # host-side button, 0 when none. Fire once on a new nonzero
                     # code (edge), so holding the button launches the app once.

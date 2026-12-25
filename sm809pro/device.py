@@ -51,6 +51,41 @@ def _has_command_interface(devs) -> bool:
     return any(d.get("usage_page") == 0x000A for d in devs)
 
 
+def classify_connection(vid, pid, devs=None, target_vid=P.VID) -> str:
+    """
+    Classify a device's connection mode ("wired" | "2.4GHz" | "bluetooth").
+
+    Checks known PID sets first, then falls back to hidapi bus_type / device
+    path / product_string hints so unknown USB revisions (e.g. newer wired
+    or dongle PIDs) are not mislabeled as Bluetooth.
+    """
+    if vid == target_vid:
+        if pid in P.PIDS_WIRED:
+            return "wired"
+        if pid in P.PIDS_WIRELESS:
+            return "2.4GHz"
+        if pid in P.PIDS_BLUETOOTH:
+            return "bluetooth"
+
+    if devs:
+        paths = []
+        for d in devs:
+            p = d.get("path", b"")
+            p = p.decode(errors="replace") if isinstance(p, bytes) else str(p)
+            paths.append(p.lower())
+        if (any(d.get("bus_type") == P.BUS_TYPE_BLUETOOTH for d in devs)
+                or any(("bthle" in p or "bthenum" in p or "{00001812-" in p) for p in paths)):
+            return "bluetooth"
+        if (any(d.get("bus_type") == P.BUS_TYPE_USB for d in devs)
+                or any(("&mi_" in p or "vid_" in p) for p in paths)):
+            prods = [(d.get("product_string") or "").lower() for d in devs]
+            if any(k in prod for prod in prods for k in ("2.4g", "dongle", "receiver", "wireless")):
+                return "2.4GHz"
+            return "wired"
+
+    return "bluetooth"
+
+
 def detect_modes(vid=P.VID):
     """
     Enumerate every connection mode currently present for the device.
@@ -60,26 +95,20 @@ def detect_modes(vid=P.VID):
     where `connection` is "2.4GHz"/"wired"/"bluetooth"/"unknown" and
     `configurable` is True if the report-6 command interface is present.
 
-    2.4GHz (0x026F) and wired (0x026E) are known PIDs. Anything else on the
-    Elan VID (or devices matching SM809/Solakaka) is reported as bluetooth.
+    Known wired/wireless/Bluetooth PIDs are matched via protocol.PIDS_*; any
+    other PID on the Elan VID (or matching SM809/Solakaka) is classified using
+    bus_type, path, and product_string hints.
     """
     if hid is None:
         return []
     out = []
     seen = set()
 
-    def classify(v, p):
-        if v == vid:
-            if p == P.PID_WIRELESS:
-                return "2.4GHz"
-            if p == P.PID_WIRED:
-                return "wired"
-        return "bluetooth"
-
-    # Known PIDs first, then any other PID under the target VID (catches standard BT)
+    # Known PIDs first, then any other PID under the target VID
     all_devs = hid.enumerate(vid, 0)
-    pids = [P.PID_WIRELESS, P.PID_WIRED] + sorted(
-        {d.get("product_id") for d in all_devs} - {P.PID_WIRELESS, P.PID_WIRED}
+    known = P.PIDS_WIRELESS | P.PIDS_WIRED
+    pids = sorted(P.PIDS_WIRELESS) + sorted(P.PIDS_WIRED) + sorted(
+        {d.get("product_id") for d in all_devs} - known
     )
     for pid in pids:
         if (vid, pid) in seen or pid is None:
@@ -91,7 +120,7 @@ def detect_modes(vid=P.VID):
         out.append({
             "vid": vid,
             "pid": pid,
-            "connection": classify(vid, pid),
+            "connection": classify_connection(vid, pid, devs, target_vid=vid),
             "configurable": _has_command_interface(devs),
             "devs": devs,
         })
@@ -115,7 +144,7 @@ def detect_modes(vid=P.VID):
                 out.append({
                     "vid": v,
                     "pid": p,
-                    "connection": classify(v, p),
+                    "connection": classify_connection(v, p, devs, target_vid=vid),
                     "configurable": _has_command_interface(devs),
                     "devs": devs,
                 })
@@ -216,9 +245,7 @@ class SM809Pro:
                                configurable=self.configurable)
 
     def _open_devs(self, devs, pid, connection=None, configurable=True) -> bool:
-        self.connection = connection or (
-            "2.4GHz" if pid == P.PID_WIRELESS
-            else "wired" if pid == P.PID_WIRED else "bluetooth")
+        self.connection = connection or classify_connection(self.vid, pid, devs)
         self.configurable = configurable
         tgt = pick_control_interface(devs)
         self.interface_info = tgt
@@ -427,18 +454,23 @@ class SM809Pro:
         return self.send_command(P.CMD_SENSOR_FLAGS, 0x01, data)
 
     # -- keys (verified physical mapping + 9/7 packet split) ------------------
-    def set_keys(self, codes_by_physical) -> bool:
+    def set_keys(self, codes_by_physical, wheel_slots=A.DEFAULT_WHEEL_SLOTS) -> bool:
         """
         codes_by_physical: 16-entry list indexed by 0-based PHYSICAL button.
-        Sends the full map as two packets exactly like GamingMS.exe sub_437D00.
+        wheel_slots: protocol slots 16-17 (defaults to Wheel Up / Wheel Down).
+        Sends the full 18-slot map as two 9-slot packets (subcmd 0x02 + 0x12).
         """
         slots = A.physical_to_slots(codes_by_physical)
+        extra = list(wheel_slots) if wheel_slots is not None else []
+        for i in range(A.NUM_PROTOCOL_SLOTS - A.NUM_BUTTONS):
+            c = extra[i] if i < len(extra) else None
+            slots.append(A.BTN["unset"] if c is None else tuple(c))
         d1 = bytearray()
         for s in range(0, A.KEYS_SPLIT):
             d1 += bytes(slots[s])
         ok1 = self.send_command(P.CMD_KEYS, A.KEYS_SUBCMD_1, bytes(d1))
         d2 = bytearray()
-        for s in range(A.KEYS_SPLIT, A.NUM_BUTTONS):
+        for s in range(A.KEYS_SPLIT, A.NUM_PROTOCOL_SLOTS):
             d2 += bytes(slots[s])
         ok2 = self.send_command(P.CMD_KEYS, A.KEYS_SUBCMD_2, bytes(d2))
         return ok1 and ok2

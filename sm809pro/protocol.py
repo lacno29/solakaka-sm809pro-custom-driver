@@ -11,7 +11,14 @@ VID = 0x04F3                 # Elan
 PID_WIRELESS = 0x026F        # 2.4GHz dongle
 PID_WIRED = 0x026E           # USB wired
 PID_BLUETOOTH = 0x026D       # Bluetooth BLE
-# (anything else on this VID = Bluetooth)
+
+PIDS_WIRELESS = frozenset({PID_WIRELESS})
+PIDS_WIRED = frozenset({PID_WIRED, 0x809E})
+PIDS_BLUETOOTH = frozenset({PID_BLUETOOTH})
+
+# hidapi bus_type values (hid_bus_type enum)
+BUS_TYPE_USB = 1
+BUS_TYPE_BLUETOOTH = 2
 
 # --- Report IDs / framing ---------------------------------------------------
 REPORT_ID_CMD = 0x06          # SetFeature (write) + GetFeature (ACK/idle poll)
@@ -95,10 +102,15 @@ PUSH_OFF_LINK = 1
 PUSH_OFF_DPI_LEVEL = 2
 PUSH_OFF_RATE = 3
 PUSH_OFF_BATTERY = 4
-# byte[5] = charging flag (1 = charging, 0 = not). Found via status_probe: it
-# read 1 only while the charger was connected; battery (byte[4]) stays a clean
-# 0..100 regardless. (Tentative from a small sample; icon-only, safe.)
+# byte[5] = battery/charging status enum:
+#   0 = discharging (byte[4] is real 0..100%)
+#   1 = charging (hardware reports byte[4]=0 while charging)
+#   2 = full (100%)
+# Confirmed against live wired 0x026E status frame and the web driver.
 PUSH_OFF_CHARGING = 5
+BATTERY_STATUS_DISCHARGING = 0
+BATTERY_STATUS_CHARGING = 1
+BATTERY_STATUS_FULL = 2
 # byte[7] = the pressed host-side "Run APP" button, encoded as (protocol_slot + 1);
 # 0 = none pressed. CONFIRMED via two USBPcap captures (sm809pro_runapp*.pcapng):
 # button 1->0x08, 5->0x0C, 9->0x0E, 10->0x06, all == PERMUTE-slot + 1. A Run-APP

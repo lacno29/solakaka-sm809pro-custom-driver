@@ -170,14 +170,23 @@ class TopBar(QFrame):
         self.conn_pill.setToolTip(msg)
 
     def set_battery(self, percent, charging=False):
-        if percent is None:
+        if percent is None and not charging:
             self.battery.setText("")
             return
-        icon = "⚡" if charging else "▮"
-        color = theme.GOOD if percent > 40 else theme.WARN if percent > 15 else theme.BAD
         if charging:
-            color = theme.ACCENT_2
-        self.battery.setText(f"{icon} {percent}%")
+            if percent is None or percent <= 0:
+                text = "⚡ Charging"
+                color = theme.ACCENT_2
+            elif percent >= 100:
+                text = "⚡ 100%"
+                color = theme.GOOD
+            else:
+                text = f"⚡ {percent}%"
+                color = theme.ACCENT_2
+        else:
+            color = theme.GOOD if percent > 40 else theme.WARN if percent > 15 else theme.BAD
+            text = f"▮ {percent}%"
+        self.battery.setText(text)
         self.battery.setStyleSheet(f"color: {color}; font-family: {theme.FONT_MONO}; font-size: 12px;")
 
     def set_dpi_readout(self, text):
@@ -582,6 +591,18 @@ class MainWindow(QMainWindow):
         downward crossing, re-armed on recharge) + fully-charged while charging."""
         if pct is None:
             return
+        if self._charging:
+            # Hardware reports byte[4]=0 while charging; suppress low-battery
+            # alerts while plugged in and re-arm them for future discharging.
+            self._batt_alerted.clear()
+            if pct >= 100:
+                if not self._full_alerted:
+                    self._full_alerted = True
+                    self.alert_overlay.alert("Fully Charged", "100%", theme.GOOD)
+            else:
+                self._full_alerted = False
+            return
+        self._full_alerted = False
         # keep only thresholds we're still at/below (rising back above re-arms them)
         self._batt_alerted = {t for t in self._batt_alerted if pct <= t}
         for th in (10, 20):                       # most-critical first; show one
@@ -592,13 +613,6 @@ class MainWindow(QMainWindow):
                 else:
                     self.alert_overlay.alert("Battery Low", f"{pct}%", theme.WARN)
                 break
-        # fully charged (while charging)
-        if self._charging and pct >= 100:
-            if not self._full_alerted:
-                self._full_alerted = True
-                self.alert_overlay.alert("Fully Charged", "100%", theme.GOOD)
-        else:
-            self._full_alerted = False
 
     def _sync_combo(self, pid):
         """Point the combo at `pid` without triggering a manual selection."""
@@ -806,6 +820,9 @@ class MainWindow(QMainWindow):
         # Wired is always "charging". Over 2.4GHz, charging is reported live by
         # the status push (see _on_charging); start from not-charging there.
         self._charging = (info.get("connection") == "wired")
+        self._battery = None
+        if self._charging:
+            self.topbar.set_battery(None, charging=True)
         # Seed TopBar readouts from active profile so they display immediately
         if self._current_config:
             dpi_cfg = self._current_config.get("dpi", {})
@@ -859,7 +876,7 @@ class MainWindow(QMainWindow):
         # over 2.4GHz the push tells us; wired stays True regardless
         if getattr(self.ctrl._dev, "connection", None) != "wired":
             self._charging = charging
-            if self._battery is not None:
+            if self._battery is not None or self._charging:
                 self.topbar.set_battery(self._battery, charging=self._charging)
                 self._check_battery_alerts(self._battery)
 
@@ -870,7 +887,7 @@ class MainWindow(QMainWindow):
                 "connection": getattr(self.ctrl._dev, "connection", None),
                 "configurable": getattr(self.ctrl._dev, "configurable", True),
             })
-            if self._battery is not None:
+            if self._battery is not None or self._charging:
                 self.topbar.set_battery(self._battery, charging=self._charging)
             if self._cur_dpi is not None:
                 self.topbar.set_dpi_readout(f"{self._cur_dpi}")

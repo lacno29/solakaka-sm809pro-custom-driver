@@ -446,6 +446,26 @@ w3.alert_overlay.alert("Test", "x")
 w3.alert_overlay.dismiss.click()
 check("dismiss hides the alert", not w3.alert_overlay.isVisible())
 
+# charging suppresses false low-battery alerts and displays Charging when pct<=0/None
+w3.alert_overlay.hide()
+w3._batt_alerted = set()
+w3._charging = True
+w3._check_battery_alerts(0)
+check("charging at 0% suppresses low-battery alert", not w3.alert_overlay.isVisible())
+w3.topbar.set_battery(0, charging=True)
+check("topbar charging 0% shows Charging", w3.topbar.battery.text() == "⚡ Charging")
+w3.topbar.set_battery(None, charging=True)
+check("topbar charging None shows Charging", w3.topbar.battery.text() == "⚡ Charging")
+w3.topbar.set_battery(100, charging=True)
+check("topbar charging 100% shows 100%", w3.topbar.battery.text() == "⚡ 100%")
+w3.topbar.set_battery(60, charging=False)
+check("topbar discharging 60% shows 60%", w3.topbar.battery.text() == "▮ 60%")
+w3._battery = 42
+w3._on_connected({"connection": "wired", "configurable": False})
+check("wired _on_connected sets charging, clears stale battery, shows Charging",
+      w3._charging is True and w3._battery is None
+      and w3.topbar.battery.text() == "⚡ Charging")
+
 # diff-apply: only push the sections that changed (force pushes all)
 _calls = []
 w3.ctrl.call = lambda method, *a, **k: _calls.append(method)

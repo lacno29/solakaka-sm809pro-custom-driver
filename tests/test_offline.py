@@ -78,11 +78,11 @@ check("two key packets sent", len(captured) == 2)
 p1, p2 = captured[0], captured[1]
 check("packet1 subcmd 0x02", p1[2] == 0x02)
 check("packet2 subcmd 18", p2[2] == 18)
-# reconstruct slots, then verify a few physical buttons via PERMUTE
+# reconstruct slots, then verify a few physical buttons via PERMUTE + wheel slots 16-17
 slots = []
 for i in range(9):
     slots.append(tuple(p1[4 + i * 3:7 + i * 3]))
-for i in range(7):
+for i in range(9):
     slots.append(tuple(p2[4 + i * 3:7 + i * 3]))
 def action_on_physical(phys1):
     slot = A.PERMUTE.index(phys1 - 1)
@@ -93,6 +93,17 @@ check("button 1 = WIN+D (70 08 07)", action_on_physical(1) == (0x70, 0x08, 0x07)
 check("button 10 = Fire (30 32 00)", action_on_physical(10) == (0x30, 0x32, 0x00))
 check("button 15 = DPI+ (40 02 00)", action_on_physical(15) == (0x40, 0x02, 0x00))
 check("button 16 = DPI- (40 03 00)", action_on_physical(16) == (0x40, 0x03, 0x00))
+check("slot 16 = Wheel Up (10 20 00)", slots[16] == (0x10, 0x20, 0x00))
+check("slot 17 = Wheel Down (10 40 00)", slots[17] == (0x10, 0x40, 0x00))
+check("packet2 tail bytes are wheel up/down",
+      p2[-6:] == bytes([0x10, 0x20, 0x00, 0x10, 0x40, 0x00]))
+_p2_expect_chk = (P.CHECKSUM_SEED + sum(p2[:3] + p2[4:])) & 0xFF
+check("packet2 checksum valid for 18 slots", p2[3] == _p2_expect_chk)
+
+d = fresh()
+d.set_keys(A.default_button_codes(), wheel_slots=((0x10, 0x40, 0x00), (0x10, 0x20, 0x00)))
+check("custom wheel_slots written to packet2 tail",
+      captured[1][-6:] == bytes([0x10, 0x40, 0x00, 0x10, 0x20, 0x00]))
 
 print("== keys: partial remap preserves left-click ==")
 d = fresh()
@@ -180,6 +191,72 @@ check("2.4GHz + Bluetooth (read-only) -> prefers active Bluetooth over idle dong
 # When wired USB is plugged in, wired always takes top priority:
 check("wired + Bluetooth + 2.4GHz -> prefers wired",
       choose_mode([m_wl, m_bt_cfg, m_wired])["connection"] == "wired")
+
+print("== PID & bus_type classification (Issue #2) ==")
+from unittest.mock import patch as mock_patch
+from sm809pro.device import classify_connection, detect_modes
+from sm809pro.status import StatusListener
+
+check("classify 0x026E -> wired", classify_connection(P.VID, 0x026E) == "wired")
+check("classify 0x809E -> wired", classify_connection(P.VID, 0x809E) == "wired")
+check("classify 0x026F -> 2.4GHz", classify_connection(P.VID, 0x026F) == "2.4GHz")
+check("classify 0x026D -> bluetooth", classify_connection(P.VID, 0x026D) == "bluetooth")
+
+check("unknown PID on USB bus -> wired",
+      classify_connection(P.VID, 0x9999, [{"bus_type": P.BUS_TYPE_USB, "product_string": "MMO Gaming Mouse", "path": b"\\\\?\\HID#VID_04F3&PID_9999&MI_01&Col05#x"}]) == "wired")
+check("unknown PID on USB bus (wireless receiver) -> 2.4GHz",
+      classify_connection(P.VID, 0x999A, [{"bus_type": P.BUS_TYPE_USB, "product_string": "2.4G Wireless Receiver", "path": b"\\\\?\\HID#VID_04F3&PID_999A&MI_01&Col05#x"}]) == "2.4GHz")
+check("unknown PID on BT bus -> bluetooth",
+      classify_connection(P.VID, 0x999B, [{"bus_type": P.BUS_TYPE_BLUETOOTH, "product_string": "SM809 Pro", "path": b"\\\\?\\HID#test"}]) == "bluetooth")
+check("unknown PID with BTHLE path -> bluetooth",
+      classify_connection(P.VID, 0x999C, [{"product_string": "SM809 Pro", "path": b"\\\\?\\HID#BTHLEDevice#test"}]) == "bluetooth")
+
+_mock_809e = [{
+    "vendor_id": P.VID,
+    "product_id": 0x809E,
+    "release_number": 0x0109,
+    "bus_type": P.BUS_TYPE_USB,
+    "usage_page": 0x000A,
+    "usage": 0x0000,
+    "product_string": "MMO Gaming Mouse",
+    "manufacturer_string": "",
+    "path": b"\\\\?\\HID#VID_04F3&PID_809E&MI_01&Col05#test",
+}]
+def _fake_enum(vid=0, pid=0):
+    if (vid, pid) in ((P.VID, 0), (P.VID, 0x809E), (0, 0)):
+        return _mock_809e
+    return []
+with mock_patch("sm809pro.device.hid.enumerate", side_effect=_fake_enum):
+    _modes = detect_modes(P.VID)
+check("detect_modes classifies 0x809E as wired + configurable",
+      len(_modes) == 1 and _modes[0]["connection"] == "wired" and _modes[0]["configurable"] is True)
+
+_m_809e = {"connection": "wired", "pid": 0x809E, "configurable": True, "devs": []}
+check("choose_mode prefers 0x809E wired over 2.4GHz",
+      choose_mode([m_wl, _m_809e]) == _m_809e)
+
+check("StatusListener 0x809E (connection='wired') not BT",
+      StatusListener(vid=P.VID, pid=0x809E, connection="wired").is_bluetooth is False)
+check("StatusListener 0x809E (connection=None) not BT",
+      StatusListener(vid=P.VID, pid=0x809E, connection=None).is_bluetooth is False)
+check("StatusListener 0x026D (connection=None) is BT",
+      StatusListener(vid=P.VID, pid=0x026D, connection=None).is_bluetooth is True)
+check("StatusListener (connection='bluetooth') is BT",
+      StatusListener(vid=P.VID, pid=0x9999, connection="bluetooth").is_bluetooth is True)
+
+print("== battery & charging status decoding ==")
+_frame_disch = bytes([0x04, 1, 3, 1, 60, 0, 2, 0, 1, 0x11])
+_frame_chg = bytes([0x04, 1, 3, 1, 0, 1, 2, 0, 1, 0x11])
+_frame_full = bytes([0x04, 1, 3, 1, 0, 2, 2, 0, 1, 0x11])
+check("discharging frame: charging=False, pct=60",
+      StatusListener._decode_charging(_frame_disch) is False
+      and StatusListener._battery_percent(_frame_disch) == 60)
+check("wired charging frame: charging=True, pct=0",
+      StatusListener._decode_charging(_frame_chg) is True
+      and StatusListener._battery_percent(_frame_chg) == 0)
+check("full frame: charging=True, pct=100",
+      StatusListener._decode_charging(_frame_full) is True
+      and StatusListener._battery_percent(_frame_full) == 100)
 
 print("== keepalive_poll health detection ==")
 d = fresh()

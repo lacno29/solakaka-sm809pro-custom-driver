@@ -91,6 +91,8 @@ BTN = {
     "middle":  (0x10, 0x04, 0x00),
     "forward": (0x10, 0x10, 0x00),
     "back":    (0x10, 0x08, 0x00),
+    "wheel_up":   (0x10, 0x20, 0x00),
+    "wheel_down": (0x10, 0x40, 0x00),
     # fire (0x30)
     "fire":    fire(50, 0),
     "triple":  (0x30, 0x32, 0x03),     # "Three Click"
@@ -136,7 +138,8 @@ BTN = {
 # Human labels for the named actions (for GUI dropdowns).
 ACTION_LABELS = {
     "left": "Left Button", "right": "Right Button", "middle": "Middle Button",
-    "forward": "Forward", "back": "Backward", "fire": "Fire Key",
+    "forward": "Forward", "back": "Backward", "wheel_up": "Wheel Up",
+    "wheel_down": "Wheel Down", "fire": "Fire Key",
     "triple": "Three Click", "dpi_up": "DPI+", "dpi_down": "DPI-",
     "dpi_cycle": "DPI Loop", "disable": "Disable", "light_toggle": "Switch Effect",
     "unset": "(unset)", "media_select": "Media Select", "prev_track": "Prev Track",
@@ -158,11 +161,15 @@ PERMUTE = [11, 12, 13, 14, 15, 9, 10, 0, 1, 2, 3, 4, 5, 8, 6, 7]
 # Physical button -> protocol slot (the inverse, handy for tooling).
 PHYS_TO_SLOT = {PERMUTE[s] + 1: s for s in range(NUM_BUTTONS)}  # 1-based phys -> slot
 
-# Packet split (from GamingMS.exe sub_437D00): packet 1 = slots 0-8 (subcmd 2,
-# 27 data bytes), packet 2 = slots 9-15 (subcmd 18, 21 data bytes).
+# Packet split (9+9): packet 1 = slots 0-8 (subcmd 2, 27 data bytes),
+# packet 2 = slots 9-17 (subcmd 18, 27 data bytes). Newer firmware (e.g. PID
+# 0x809E) maps protocol slots 16-17 to Wheel Up / Wheel Down and disables
+# scrolling if left as 0xFF padding; older firmware (0x026E) ignores them.
 KEYS_SPLIT = 9
 KEYS_SUBCMD_1 = 0x02
 KEYS_SUBCMD_2 = 18
+NUM_PROTOCOL_SLOTS = 18
+DEFAULT_WHEEL_SLOTS = (BTN["wheel_up"], BTN["wheel_down"])
 
 # --- Factory defaults (from the official software's Restore screen) ---------
 # Physical button number (1..16) -> action. All verified including button 11
